@@ -27,7 +27,7 @@ from PIL import Image, UnidentifiedImageError
 
 PLUGIN_ID = "kel.logos-daily-theme"
 DAILY_URL = "https://biblia.com/verseoftheday"
-DEFAULTS = {"time": "07:00", "retention": "month", "enabled": False}
+DEFAULTS = {"time": "07:00", "retention": "month", "enabled": False, "apply_enabled": True}
 RETENTIONS = ("week", "month", "two-months", "three-months")
 ID_RE = re.compile(r"logos-daily-(\d{4}-\d{2}-\d{2})-(dark|light)")
 TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
@@ -85,18 +85,21 @@ def write_json(path, value):
 
 
 def validate_config(config):
-    if isinstance(config, dict) and set(config) == set(DEFAULTS) | {"mode"}:
+    legacy_keys = {"time", "retention", "enabled"}
+    if isinstance(config, dict) and set(config) == legacy_keys | {"mode"}:
         if config["mode"] not in ("dark", "light"):
             raise ThemeError("Invalid legacy appearance setting.")
         config = {key: value for key, value in config.items() if key != "mode"}
+    if isinstance(config, dict) and set(config) == legacy_keys:
+        config = {**config, "apply_enabled": True}
     if not isinstance(config, dict) or set(config) != set(DEFAULTS):
         raise ThemeError("Invalid settings structure.")
     if not isinstance(config["time"], str) or not TIME_RE.fullmatch(config["time"]):
         raise ThemeError("Time must be local 24-hour HH:MM.")
     if config["retention"] not in RETENTIONS:
         raise ThemeError("Choose one week, one month, two months, or three months.")
-    if type(config["enabled"]) is not bool:
-        raise ThemeError("Invalid schedule setting.")
+    if type(config["enabled"]) is not bool or type(config["apply_enabled"]) is not bool:
+        raise ThemeError("Invalid schedule or automatic theme setting.")
     return config
 
 
@@ -338,13 +341,16 @@ def cutoff(today, retention):
 def prune(paths, config, today):
     oldest = cutoff(today, config["retention"])
     active = current_theme(paths)
+    previous = previous_theme(paths)
+    remembered = Path(previous["wallpaper"]).resolve() if previous and previous["wallpaper"] else None
     for entry in history(paths):
         # Keep today's entry plus the preceding retention window; never remove
-        # the currently selected theme or a background still displayed by Omarchy.
+        # the active theme, displayed wallpaper, or remembered return wallpaper.
         folder = paths.themes / entry["id"]
         displayed = paths.background.resolve(strict=False)
         if (date.fromisoformat(entry["day"]) <= oldest and entry["id"] != active
-                and not displayed.is_relative_to(folder.resolve())):
+                and not displayed.is_relative_to(folder.resolve())
+                and not (remembered and remembered.is_relative_to(folder.resolve()))):
             shutil.rmtree(folder)
 
 
@@ -401,6 +407,7 @@ def apply_theme(paths, identifier):
         raise ThemeError("Select an existing theme from the retained history.")
     if not Path(entry["wallpaper"]).is_file():
         raise ThemeError("The retained wallpaper is missing.")
+    remember_previous_theme(paths)
     run_command(["omarchy", "theme", "set", identifier])
     if current_theme(paths) != identifier:
         raise ThemeError("Omarchy did not confirm the requested theme.")
@@ -422,15 +429,110 @@ def update_state(paths, **changes):
     write_json(paths.state / "status.json", value)
 
 
+def restorable_name(identifier):
+    return (isinstance(identifier, str) and 0 < len(identifier) <= 128
+            and not identifier.startswith(".") and not ID_RE.fullmatch(identifier)
+            and not re.search(r"[/<>\x00-\x1f\x7f]", identifier))
+
+
+def restore_themes():
+    names = run_command(["omarchy", "theme", "list", "--folders"]).splitlines()
+    return sorted({name for name in names if restorable_name(name)})
+
+
+def previous_theme(paths):
+    previous = state(paths).get("previous_theme")
+    if previous is not None and (
+            not isinstance(previous, dict) or set(previous) != {"id", "wallpaper"}
+            or not restorable_name(previous.get("id"))
+            or (previous["wallpaper"] is not None and (
+                not isinstance(previous["wallpaper"], str)
+                or not Path(previous["wallpaper"]).is_absolute()
+                or len(previous["wallpaper"]) > 4096))):
+        raise ThemeError("Invalid previous theme metadata.")
+    return previous
+
+
+def theme_directory(identifier):
+    if not restorable_name(identifier):
+        raise ThemeError("Select an existing non-Logos Omarchy theme.")
+    folder = Path(run_command(["omarchy", "theme", "dir", identifier]))
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ThemeError("The previous theme is no longer installed. Choose a restore theme.")
+    return folder
+
+
+def remember_previous_theme(paths):
+    identifier = current_theme(paths)
+    if not identifier or ID_RE.fullmatch(identifier):
+        return
+    folder = theme_directory(identifier)
+    wallpaper = None
+    if paths.background.is_file():
+        background = paths.background.resolve()
+        staged = (paths.current.parent / "theme").resolve()
+        # Omarchy replaces current/theme at every switch; retain the original
+        # source path rather than a path into that replaceable staging folder.
+        if background.is_relative_to(staged):
+            background = folder / background.relative_to(staged)
+            if not background.is_file():
+                raise ThemeError("Could not locate the original wallpaper for the previous theme.")
+        wallpaper = str(background)
+    update_state(paths, previous_theme={"id": identifier, "wallpaper": wallpaper})
+
+
+def restore_theme(paths, config, *, resume_on_update, identifier=None):
+    if identifier is not None:
+        previous = {"id": identifier, "wallpaper": None}
+    elif current_theme(paths) and not ID_RE.fullmatch(current_theme(paths)):
+        remember_previous_theme(paths)
+        previous = previous_theme(paths)
+    else:
+        previous = previous_theme(paths)
+    if previous is None:
+        raise ThemeError("No previous theme was recorded. Choose a restore theme first.")
+    theme_directory(previous["id"])
+    wallpaper = previous["wallpaper"]
+    if wallpaper is not None and not Path(wallpaper).is_file():
+        raise ThemeError("The previous wallpaper is missing. Choose a restore theme to use its default wallpaper.")
+    update_state(paths, previous_theme=previous)
+    # Persist a pause before running Omarchy so a failed restoration cannot
+    # accidentally leave automatic theme changes enabled.
+    write_json(paths.config, {**config, "apply_enabled": resume_on_update})
+    if current_theme(paths) != previous["id"]:
+        run_command(["omarchy", "theme", "set", previous["id"]])
+        if current_theme(paths) != previous["id"]:
+            raise ThemeError("Omarchy did not confirm the restored theme.")
+        if wallpaper is not None:
+            run_command(["omarchy", "theme", "bg", "set", wallpaper])
+    update_state(paths, last_error="")
+
+
+def resume_themes(paths, config, today):
+    entries = history(paths)
+    if entries:
+        apply_theme(paths, entries[0]["id"])
+        update_state(paths, last_error="")
+    else:
+        refresh(paths, {**config, "apply_enabled": True}, today)
+    write_json(paths.config, {**config, "apply_enabled": True})
+
+
 def status(paths):
+    previous = previous_theme(paths)
+    candidates = restore_themes()
+    available = bool(previous and previous["id"] in candidates
+                     and (previous["wallpaper"] is None or Path(previous["wallpaper"]).is_file()))
     return {"config": configuration(paths), "history": history(paths),
-            "active": current_theme(paths), **state(paths)}
+            "active": current_theme(paths), **state(paths),
+            "previous_theme": previous, "restore_themes": candidates, "restore_available": available}
 
 
 def refresh(paths, config, today):
     image, title, page_url, image_url = daily_artwork()
     identifier = create_theme(paths, today, image, title, page_url, image_url)
-    apply_theme(paths, identifier)
+    if config["apply_enabled"]:
+        apply_theme(paths, identifier)
     update_state(paths, last_success=today.isoformat(), last_error="")
     prune(paths, config, today)
 
@@ -495,6 +597,10 @@ def main(argv=None):
     commands.add_parser("prune")
     apply = commands.add_parser("apply")
     apply.add_argument("id")
+    restore = commands.add_parser("restore")
+    restore.add_argument("--until", choices=("next-update", "resume"), required=True)
+    restore.add_argument("--theme")
+    commands.add_parser("resume")
     configure = commands.add_parser("configure")
     configure.add_argument("--time", required=True)
     configure.add_argument("--retention", choices=RETENTIONS, required=True)
@@ -509,7 +615,7 @@ def main(argv=None):
             config = configuration(paths)
             today = date.today()
             if args.command == "configure":
-                config = validate_config({"time": args.time, "retention": args.retention,
+                config = validate_config({**config, "time": args.time, "retention": args.retention,
                                           "enabled": args.enabled == "true"})
                 write_json(paths.config, config)
                 write_units(paths, config)
@@ -528,6 +634,11 @@ def main(argv=None):
                 apply_theme(paths, args.id)
                 update_state(paths, last_error="")
                 prune(paths, config, today)
+            elif args.command == "restore":
+                restore_theme(paths, config, resume_on_update=args.until == "next-update",
+                              identifier=args.theme)
+            elif args.command == "resume":
+                resume_themes(paths, config, today)
             elif args.command == "prune":
                 prune(paths, config, today)
         print(json.dumps(status(paths)))

@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from email.message import Message
-from io import BytesIO
+from io import BytesIO, StringIO
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -133,6 +134,7 @@ class ThemeTests(unittest.TestCase):
         expired = self.create(date(2026, 10, 1))
         active = self.create(date(2026, 10, 2))
         displayed = self.create(date(2026, 10, 3))
+        remembered = self.create(date(2026, 10, 4))
         recent = self.create(date(2026, 12, 3))
         unowned = self.paths.themes / "logos-daily-2026-09-01-dark"
         unowned.mkdir()
@@ -140,9 +142,13 @@ class ThemeTests(unittest.TestCase):
         self.paths.current.parent.mkdir(parents=True)
         self.paths.current.write_text(active)
         self.paths.background.symlink_to(self.paths.themes / displayed / "backgrounds/wallpaper.png")
+        theme.update_state(self.paths, previous_theme={
+            "id": "tokyo-night",
+            "wallpaper": str(self.paths.themes / remembered / "backgrounds/wallpaper.png"),
+        })
         theme.prune(self.paths, {**theme.DEFAULTS, "retention": "month"}, date(2026, 12, 3))
         self.assertFalse((self.paths.themes / expired).exists())
-        for identifier in (active, displayed, recent, unowned.name):
+        for identifier in (active, displayed, remembered, recent, unowned.name):
             self.assertTrue((self.paths.themes / identifier).exists())
 
     def test_apply_history_uses_exact_retained_wallpaper(self):
@@ -197,13 +203,168 @@ class ThemeTests(unittest.TestCase):
 
     def test_existing_settings_migrate_without_changing_schedule_or_history(self):
         identifier = self.create(date(2026, 12, 3))
-        theme.write_json(self.paths.config, {
-            "time": "08:35", "retention": "two-months", "enabled": True, "mode": "dark",
-        })
-        self.assertEqual(theme.configuration(self.paths), {
-            "time": "08:35", "retention": "two-months", "enabled": True,
-        })
+        for appearance in ({}, {"mode": "dark"}):
+            with self.subTest(legacy_appearance=appearance):
+                theme.write_json(self.paths.config, {
+                    "time": "08:35", "retention": "two-months", "enabled": True, **appearance,
+                })
+                self.assertEqual(theme.configuration(self.paths), {
+                    "time": "08:35", "retention": "two-months", "enabled": True, "apply_enabled": True,
+                })
         self.assertEqual(theme.history(self.paths)[0]["id"], identifier)
+
+    def install_previous_theme(self):
+        folder = self.paths.themes / "tokyo-night"
+        (folder / "backgrounds").mkdir(parents=True)
+        wallpaper = folder / "backgrounds/original.png"
+        wallpaper.write_bytes(self.image_bytes)
+        self.paths.current.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.current.write_text(folder.name)
+        return folder, wallpaper
+
+    def omarchy(self, args, **kwargs):
+        if args[:3] == ["omarchy", "theme", "dir"]:
+            return str(self.paths.themes / args[3])
+        if args[:3] == ["omarchy", "theme", "set"]:
+            self.paths.current.write_text(args[3])
+        if args[:3] == ["omarchy", "theme", "list"]:
+            return "tokyo-night\n"
+        return ""
+
+    def test_restore_captures_original_wallpaper_and_survives_daily_and_history_changes(self):
+        folder, wallpaper = self.install_previous_theme()
+        staged = self.paths.current.parent / "theme/backgrounds/original.png"
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(self.image_bytes)
+        self.paths.background.symlink_to(staged)
+        first = self.create(date(2026, 12, 2))
+        second = self.create(date(2026, 12, 3))
+        config = {**theme.DEFAULTS, "enabled": True}
+        with patch.object(theme, "run_command", side_effect=self.omarchy) as command:
+            theme.apply_theme(self.paths, first)
+            theme.apply_theme(self.paths, second)
+            self.assertEqual(theme.previous_theme(self.paths),
+                             {"id": folder.name, "wallpaper": str(wallpaper)})
+            staged.unlink()
+            theme.restore_theme(self.paths, config, resume_on_update=True)
+            command.assert_any_call(["omarchy", "theme", "bg", "set", str(wallpaper)])
+        self.assertEqual(theme.current_theme(self.paths), folder.name)
+        self.assertTrue(theme.configuration(self.paths)["apply_enabled"])
+        self.assertTrue(theme.configuration(self.paths)["enabled"])
+
+    def test_download_only_stores_new_themes_without_changing_desktop_and_runs_next_day(self):
+        self.install_previous_theme()
+        config = {**theme.DEFAULTS, "enabled": True, "apply_enabled": False}
+        with patch.object(theme, "daily_artwork", return_value=(self.image_bytes, "Verse", "", "")), \
+                patch.object(theme, "apply_theme") as apply:
+            theme.refresh(self.paths, config, date(2026, 12, 3))
+            apply.assert_not_called()
+        self.assertEqual(theme.current_theme(self.paths), "tokyo-night")
+        self.assertEqual(len(theme.history(self.paths)), 1)
+        self.assertEqual(theme.state(self.paths)["last_success"], "2026-12-03")
+        self.assertTrue(theme.scheduled_due(config, theme.state(self.paths), datetime(2026, 12, 4, 7, 0)))
+
+    def test_temporary_restore_applies_again_at_next_update_but_persistent_pause_does_not(self):
+        for resume_on_update in (True, False):
+            with self.subTest(resume_on_update=resume_on_update):
+                folder = self.paths.themes / "tokyo-night"
+                folder.mkdir(parents=True, exist_ok=True)
+                self.paths.current.parent.mkdir(parents=True, exist_ok=True)
+                self.paths.current.write_text("logos-daily-2026-12-03-dark")
+                with patch.object(theme, "run_command", side_effect=self.omarchy), \
+                        patch.object(theme, "daily_artwork", return_value=(self.image_bytes, "Verse", "", "")), \
+                        patch.object(theme, "apply_theme") as apply:
+                    theme.restore_theme(self.paths, {**theme.DEFAULTS, "enabled": True},
+                                        resume_on_update=resume_on_update, identifier="tokyo-night")
+                    config = theme.configuration(self.paths)
+                    theme.refresh(self.paths, config, date(2026, 12, 4))
+                    self.assertEqual(apply.call_count, int(resume_on_update))
+                    self.assertTrue(config["enabled"])
+
+    def test_legacy_installation_requires_explicit_restore_choice_and_rejects_unsafe_targets(self):
+        self.paths.current.parent.mkdir(parents=True)
+        self.paths.current.write_text("logos-daily-2026-12-03-dark")
+        with self.assertRaisesRegex(theme.ThemeError, "Choose a restore theme"):
+            theme.restore_theme(self.paths, theme.DEFAULTS, resume_on_update=False)
+        for identifier in ("../../outside", "<img src='https://example.invalid/tracker'>",
+                           "logos-daily-2026-12-03-dark"):
+            with self.subTest(identifier=identifier), self.assertRaises(theme.ThemeError):
+                theme.restore_theme(self.paths, theme.DEFAULTS, resume_on_update=False,
+                                    identifier=identifier)
+        self.assertFalse(self.paths.config.exists())
+
+    def test_failed_restoration_keeps_downloads_enabled_and_theme_changes_paused(self):
+        self.install_previous_theme()
+        self.paths.current.write_text("logos-daily-2026-12-03-dark")
+
+        def fail_set(args, **kwargs):
+            if args[:3] == ["omarchy", "theme", "set"]:
+                raise theme.ThemeError("Could not apply theme")
+            return self.omarchy(args)
+
+        with patch.object(theme, "run_command", side_effect=fail_set), \
+                self.assertRaisesRegex(theme.ThemeError, "Could not apply"):
+            theme.restore_theme(self.paths, {**theme.DEFAULTS, "enabled": True},
+                                resume_on_update=False, identifier="tokyo-night")
+        config = theme.configuration(self.paths)
+        self.assertTrue(config["enabled"])
+        self.assertFalse(config["apply_enabled"])
+
+    def test_resume_uses_latest_download_and_remembers_manually_selected_omarchy_theme(self):
+        folder, wallpaper = self.install_previous_theme()
+        self.paths.background.symlink_to(wallpaper)
+        identifier = self.create(date(2026, 12, 3))
+        config = {**theme.DEFAULTS, "enabled": True, "apply_enabled": False}
+        theme.write_json(self.paths.config, config)
+        with patch.object(theme, "run_command", side_effect=self.omarchy), \
+                patch.object(theme, "daily_artwork") as download:
+            theme.resume_themes(self.paths, config, date(2026, 12, 3))
+            download.assert_not_called()
+        self.assertEqual(theme.current_theme(self.paths), identifier)
+        self.assertEqual(theme.previous_theme(self.paths)["id"], folder.name)
+        self.assertTrue(theme.configuration(self.paths)["apply_enabled"])
+
+    def test_failed_resume_does_not_reenable_automatic_theme_changes(self):
+        self.create(date(2026, 12, 3))
+        config = {**theme.DEFAULTS, "apply_enabled": False}
+        theme.write_json(self.paths.config, config)
+        with patch.object(theme, "apply_theme", side_effect=theme.ThemeError("Failed")), \
+                self.assertRaises(theme.ThemeError):
+            theme.resume_themes(self.paths, config, date(2026, 12, 3))
+        self.assertFalse(theme.configuration(self.paths)["apply_enabled"])
+
+    def test_restore_does_not_replace_a_manually_selected_non_logos_theme(self):
+        folder, wallpaper = self.install_previous_theme()
+        self.paths.background.symlink_to(wallpaper)
+        with patch.object(theme, "run_command", side_effect=self.omarchy) as command:
+            theme.restore_theme(self.paths, {**theme.DEFAULTS, "enabled": True},
+                                resume_on_update=False)
+            self.assertFalse(any(call.args[0][:3] == ["omarchy", "theme", "set"]
+                                 for call in command.call_args_list))
+        self.assertEqual(theme.previous_theme(self.paths)["id"], folder.name)
+        self.assertFalse(theme.configuration(self.paths)["apply_enabled"])
+
+    def test_missing_restore_wallpaper_requires_a_new_explicit_choice(self):
+        folder, wallpaper = self.install_previous_theme()
+        theme.update_state(self.paths, previous_theme={"id": folder.name, "wallpaper": str(wallpaper)})
+        self.paths.current.write_text("logos-daily-2026-12-03-dark")
+        wallpaper.unlink()
+        with patch.object(theme, "run_command", side_effect=self.omarchy):
+            self.assertFalse(theme.status(self.paths)["restore_available"])
+            with self.assertRaisesRegex(theme.ThemeError, "previous wallpaper is missing"):
+                theme.restore_theme(self.paths, theme.DEFAULTS, resume_on_update=False)
+            theme.restore_theme(self.paths, theme.DEFAULTS, resume_on_update=False,
+                                identifier=folder.name)
+        self.assertEqual(theme.current_theme(self.paths), folder.name)
+
+    def test_saving_schedule_preserves_download_only_mode(self):
+        theme.write_json(self.paths.config, {**theme.DEFAULTS, "enabled": True, "apply_enabled": False})
+        with patch.object(theme, "write_units"), patch.object(theme, "restore_themes", return_value=[]), \
+                patch("sys.stdout", new_callable=StringIO) as output:
+            self.assertEqual(theme.main(["configure", "--time", "08:35", "--retention", "month",
+                                         "--enabled", "true"]), 0)
+        self.assertFalse(json.loads(output.getvalue())["config"]["apply_enabled"])
+        self.assertEqual(theme.configuration(self.paths)["time"], "08:35")
 
 
 if __name__ == "__main__":

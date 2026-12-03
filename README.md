@@ -6,6 +6,10 @@ desktop, with a matching, automatically generated color palette.
 An **unofficial** Omarchy bar plugin. No Logos installation, account, or API key
 is needed.
 
+**Testing status:** v1.1.0 is undergoing multi-day desktop testing. Daily source
+changes and scheduled operation across multiple days have not yet been
+verified. The plugin has not been submitted to the Omarchy marketplace.
+
 ![Daily theme, History, and Support tabs in Logos Daily Theme](preview.png)
 
 ## Features
@@ -13,6 +17,8 @@ is needed.
 - Download the daily widescreen verse artwork and apply it as your wallpaper.
 - Generate a readable Omarchy palette from the image's colors automatically.
 - Schedule updates at your chosen local time using hour and minute pickers.
+- Restore your previous Omarchy theme until the next update, or pause theme
+  changes indefinitely while daily downloads continue.
 - Retain artwork and themes for a week, one month, two months, or three months.
 - Preview and reapply retained themes from a dedicated **History** tab.
 - Open version-prefilled bug reports and feature requests from **Support**.
@@ -54,9 +60,12 @@ helper. Read the source before installation.
 
 Click the **open-book icon** in the bar.
 
+The **Daily theme** tab scrolls when necessary. Schedule, retention, and
+**Save settings** are below the theme restoration controls.
+
 | Tab | What it does |
 | --- | --- |
-| **Daily theme** | Download today's theme immediately, enable or disable automation, choose the local time, and set retention. Click **Save settings** after editing. |
+| **Daily theme** | Download today's artwork, restore your Omarchy theme, pause or resume theme changes, choose the daily download time, and set retention. Click **Save settings** after editing the schedule. |
 | **History** | Select an entry to preview it, then click **Apply selected** to restore its palette and exact wallpaper. |
 | **Support** | View the installed version, report a bug, request a feature, or open this repository. |
 
@@ -89,14 +98,41 @@ once that time has passed. A successful scheduled update runs only once per
 local day. Failed updates keep the existing theme where possible, expose an
 error in the plugin, and retry every 15 minutes while the session is active.
 
-Choosing a history item does not disable tomorrow's update. To stop automatic
-changes, turn off **Automatic daily theme** and save; this also stops retries
-without changing the current theme.
+Downloading and applying themes are independent. The **Daily theme** tab offers
+two levels of restoration:
+
+| Action | Desktop behavior | Daily downloads |
+| --- | --- | --- |
+| **Restore until next update** | Restore your previous non-Logos theme and wallpaper now. The next download applies Logos again. | Continue on the saved schedule. |
+| **Restore and pause theme changes** | Restore your previous theme and wallpaper. New downloads generate themes without changing your desktop until you resume. | Continue on the saved schedule. |
+| **Resume theme changes now** | Apply the most recent retained Logos theme immediately and re-enable application on future downloads. If history is empty, download and apply today's theme. | Keep the saved schedule. |
+
+The plugin remembers the non-Logos theme and wallpaper before it applies a
+Logos theme; switching between daily themes does not overwrite that return
+point. If you manually select another Omarchy theme, that becomes the return
+point when you next apply a Logos theme through the plugin.
+
+**Existing installations:** older versions did not record the previous theme.
+Choose a theme from **Restore theme** once before using a restore button. The
+same picker appears if a remembered theme or wallpaper was removed. An
+explicitly chosen theme uses Omarchy's own remembered/default wallpaper.
+
+Neither restore button enables a download schedule that you previously turned
+off. To stop downloads and retries entirely, turn off **Automatic daily
+downloads** and save. This does not change the current desktop.
+
+**Download today's artwork** follows the current theme-change mode: in
+download-only mode it does not apply the result. **History > Apply selected**
+is an explicit, one-time theme change; it does not re-enable automatic theme
+changes or disable tomorrow's download. Schedule/retention edits do not reset
+a paused theme-change mode.
 
 Retention keeps the image and generated theme together. Calendar months clamp
 to the nearest valid day at month boundaries. Expired entries are pruned on
 subsequent updates or settings/history changes. The active theme and currently
 displayed wallpaper are protected until you switch away, even if expired.
+A retained image used as the remembered return wallpaper is also protected
+until that return point changes.
 Repeated downloads on the same day reuse that day's theme.
 
 ### Where files are stored
@@ -187,7 +223,7 @@ Settings, status, and downloaded themes are intentionally retained. Switch to
 another theme before manually deleting any generated theme folder, and delete
 only folders whose `logos-daily.json` ownership marker is
 `kel.logos-daily-theme`. Removing the widget does not restore your previous
-theme automatically.
+theme automatically; use a restore button first if desired.
 
 ## Source, privacy, and rights
 

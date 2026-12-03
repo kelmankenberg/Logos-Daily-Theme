@@ -85,6 +85,43 @@ Item {
       "Support tab lost settings or history selection")
   }
 
+  function checkThemeControls() {
+    var saved = widget.snapshot
+    var config = Object.assign({}, saved.config, {apply_enabled: true})
+    widget.snapshot = Object.assign({}, saved, {config: config, restore_available: false,
+      restore_themes: ["tokyo-night"], previous_theme: null})
+    widget.restoreChoice = ""
+    Checks.check(named("restoreThemeChoice").visible, "Legacy installation has no restore theme picker")
+    Checks.check(!named("restoreUntilUpdate").enabled && !named("pauseThemeChanges").enabled,
+      "Restoration should require an explicit first-use choice")
+    named("restoreThemeChoice").changed("tokyo-night")
+    Checks.check(named("restoreUntilUpdate").enabled && named("pauseThemeChanges").enabled,
+      "Choosing a restore theme did not enable both pause options")
+    Checks.check(JSON.stringify(widget.restoreArgs("next-update"))
+      === JSON.stringify(["restore", "--until", "next-update", "--theme", "tokyo-night"]),
+      "Temporary restoration did not include the chosen target")
+    Checks.check(widget.restoreArgs("resume")[2] === "resume", "Persistent pause uses the wrong command")
+
+    widget.snapshot = Object.assign({}, saved, {config: Object.assign({}, config, {apply_enabled: false}),
+      active: "tokyo-night", previous_theme: {id: "tokyo-night", wallpaper: null},
+      restore_available: true, restore_themes: ["tokyo-night"]})
+    Checks.check(!widget.themeChangesEnabled && named("resumeThemeChanges").visible,
+      "Download-only mode cannot be resumed")
+    Checks.check(!named("restoreThemeChoice").visible, "Remembered theme requires another selection")
+    Checks.check(named("themeChangesStatus").text.indexOf("Download only") !== -1,
+      "Download-only state is not explained")
+    Checks.check(JSON.stringify(widget.restoreArgs("next-update"))
+      === JSON.stringify(["restore", "--until", "next-update"]),
+      "A stale picker value overrode the remembered theme")
+    widget.snapshot = Object.assign({}, widget.snapshot, {config: config})
+    Checks.check(widget.themeChangesEnabled && !widget.logosActive && named("resumeThemeChanges").visible,
+      "Temporary restoration lost the next-update mode or immediate resume action")
+    Checks.check(widget.draftTime === "08:35" && widget.dirty,
+      "Theme controls lost unsaved schedule settings")
+    widget.snapshot = saved
+    widget.restoreChoice = ""
+  }
+
   Timer {
     running: true
     repeat: true
@@ -101,7 +138,10 @@ Item {
           root.popup.triggerMode = "hover"
           widget.popupOpen = true
         } else if (root.step === 1) {
-          if (!root.captureOnly) root.checkPages()
+          if (!root.captureOnly) {
+            root.checkPages()
+            root.checkThemeControls()
+          }
           else Checks.check(widget.snapshot.history.length > 0, "No real history available for screenshots")
           root.checkSupport()
           if (!root.screenshotDir) {

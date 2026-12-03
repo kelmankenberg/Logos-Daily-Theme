@@ -14,8 +14,10 @@ BarWidget {
 
   property bool popupOpen: false
   property string selectedTab: "daily"
-  property var snapshot: ({config: {time: "07:00", retention: "month", enabled: false}, history: [], active: ""})
+  property var snapshot: ({config: {time: "07:00", retention: "month", enabled: false, apply_enabled: true},
+    history: [], active: "", restore_themes: [], previous_theme: null, restore_available: false})
   property string selectedId: ""
+  property string restoreChoice: ""
   property string localError: ""
   property bool dirty: false
   property string draftTime: "07:00"
@@ -45,6 +47,17 @@ BarWidget {
     return snapshot.history.length ? snapshot.history[0] : null
   }
   readonly property var previewEntry: selectedTab === "history" ? selectedEntry : activeEntry
+  readonly property bool logosActive: snapshot.history.some(function(entry) { return entry.id === snapshot.active })
+    || /^logos-daily-\d{4}-\d{2}-\d{2}-(dark|light)$/.test(snapshot.active)
+  readonly property bool themeChangesEnabled: snapshot.config.apply_enabled !== false
+  readonly property bool needsRestoreChoice: logosActive && !snapshot.restore_available
+  readonly property bool canRestore: snapshot.active !== "" && (!needsRestoreChoice
+    || (snapshot.restore_themes || []).indexOf(restoreChoice) !== -1)
+  readonly property var restoreOptions: [
+    {value: "", label: strings.t("restore.choose")}
+  ].concat((snapshot.restore_themes || []).map(function(identifier) {
+    return {value: identifier, label: identifier}
+  }))
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -70,6 +83,11 @@ BarWidget {
     }
   }
   function close() { popupOpen = false }
+  function restoreArgs(until) {
+    var args = ["restore", "--until", until]
+    if (needsRestoreChoice && restoreChoice !== "") args.push("--theme", restoreChoice)
+    return args
+  }
   function refreshStatus() {
     if (!statusProcess.running && !busy) statusProcess.running = true
   }
@@ -278,6 +296,57 @@ BarWidget {
               ? strings.t("last.updated").arg(root.dateLabel(root.snapshot.last_success))
               : strings.t("last.never")
             font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            objectName: "themeChangesStatus"
+            width: parent.width
+            text: strings.t(!root.themeChangesEnabled ? "appearance.paused"
+              : root.logosActive ? "appearance.active" : "appearance.waiting")
+            font.bold: true
+          }
+          PlainText {
+            width: parent.width
+            visible: root.needsRestoreChoice
+            text: strings.t("restore.missing")
+            font.pixelSize: Style.font.caption
+          }
+          Dropdown {
+            objectName: "restoreThemeChoice"
+            width: parent.width
+            visible: root.needsRestoreChoice
+            enabled: !root.busy
+            label: strings.t("restore.target")
+            value: root.restoreChoice
+            options: root.restoreOptions
+            onChanged: function(value) { root.restoreChoice = value }
+          }
+          Button {
+            objectName: "restoreUntilUpdate"
+            text: strings.t("restore.once")
+            bordered: true
+            enabled: !root.busy && root.canRestore && (root.logosActive || !root.themeChangesEnabled)
+            onClicked: root.invoke(root.restoreArgs("next-update"))
+          }
+          Button {
+            objectName: "pauseThemeChanges"
+            text: strings.t("restore.pause")
+            bordered: true
+            enabled: !root.busy && root.canRestore && (root.logosActive || root.themeChangesEnabled)
+            onClicked: root.invoke(root.restoreArgs("resume"))
+          }
+          Button {
+            objectName: "resumeThemeChanges"
+            text: strings.t("restore.resume")
+            bordered: true
+            visible: !root.logosActive || !root.themeChangesEnabled
+            enabled: !root.busy
+            onClicked: root.invoke(["resume"])
+          }
+          PlainText {
+            width: parent.width
+            text: strings.t("restore.note")
+            font.pixelSize: Style.font.caption
+            opacity: 0.8
           }
           Row {
             width: parent.width
