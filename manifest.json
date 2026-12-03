@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "kel.logos-daily-theme",
+  "name": "Logos Daily Theme",
+  "version": "1.0.4",
+  "author": "kelmankenberg",
+  "license": "MIT",
+  "description": "Unofficial daily Biblia verse artwork, image-derived themes, and retained theme history.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Logos Daily Theme",
+    "description": "Schedule daily artwork and select previously generated themes.",
+    "category": "Appearance",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

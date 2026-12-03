@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a problem with Logos Daily Theme.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve this unofficial Omarchy plugin.
+        Search existing issues first. Do not include passwords, tokens, cookies,
+        account information, or unreviewed logs.
+        For Logos product support, contact Logos directly.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Plugin version
+      description: Open the plugin's Support tab to find the installed version.
+      placeholder: "1.0.4"
+    validations:
+      required: true
+  - type: input
+    id: omarchy_version
+    attributes:
+      label: Omarchy version
+      description: Output of `omarchy version`.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the affected tab or action and relevant schedule/retention settings.
+      placeholder: |
+        1. Open Logos Daily Theme
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error message, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics or screenshots
+      description: |
+        Optional. Review and redact personal paths, hostnames, and other private data.
+        For scheduling issues: systemctl --user status logos-daily-theme.timer --no-pager
+        For failed updates: journalctl --user -u logos-daily-theme.service -n 40 --no-pager
+  - type: checkboxes
+    id: reviewed
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and reviewed my report for sensitive information.
+          required: true

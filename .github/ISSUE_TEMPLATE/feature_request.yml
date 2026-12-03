@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest an improvement to Logos Daily Theme.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues before suggesting a feature.
+        This tracker is for the unofficial Omarchy plugin, not the Logos application.
+        Do not include credentials or personal information.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Plugin version
+      description: Open the plugin's Support tab to find the installed version.
+      placeholder: "1.0.4"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+      description: Describe the behavior you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
