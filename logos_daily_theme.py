@@ -390,9 +390,12 @@ def create_theme(paths, today, image_data, title, page_url, image_url):
 
 
 def run_command(args, timeout=90):
+    environment = os.environ.copy()
+    if args[:3] == ["omarchy", "theme", "set"]:
+        environment["OMARCHY_THEME_WAIT"] = "1"
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=timeout, check=False)
+                                text=True, timeout=timeout, check=False, env=environment)
     except subprocess.TimeoutExpired as error:
         raise ThemeError(f"{args[0]} did not finish in time.") from error
     if result.returncode:

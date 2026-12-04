@@ -155,6 +155,7 @@ Item {
           })
         } else if (root.step === 3) {
           widget.selectedTab = "history"
+          if (root.captureOnly) widget.selectedId = widget.snapshot.history[0].id
         } else if (root.step === 5) {
           widget.selectedTab = "support"
         } else if (root.step === 7) {

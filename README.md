@@ -6,9 +6,11 @@ desktop, with a matching, automatically generated color palette.
 An **unofficial** Omarchy bar plugin. No Logos installation, account, or API key
 is needed.
 
-**Testing status:** v1.1.0 is undergoing multi-day desktop testing. Daily source
-changes and scheduled operation across multiple days have not yet been
-verified. The plugin has not been submitted to the Omarchy marketplace.
+**Testing status:** a scheduled update on December 4, 2026 successfully
+downloaded new artwork after the December 3 download. Version 1.1.1 also makes
+theme commands wait for Omarchy's deferred application-color updates before
+the scheduled service exits. Longer-term scheduling and source availability
+remain subject to further use; this is not an official Logos integration.
 
 ![Daily theme, History, and Support tabs in Logos Daily Theme](preview.png)
 
@@ -56,6 +58,14 @@ they default to **07:00** and **one month**.
 The plugin runs inside Omarchy's unsandboxed shell and launches a local Python
 helper. Read the source before installation.
 
+### If installed through Omarchy's plugin manager
+
+The plugin manager does not run `install.sh`. Install Pillow first, enable the
+widget, then open **Daily theme**, turn on **Automatic daily downloads**, choose
+the schedule, and click **Save settings**. Saving creates the systemd user
+timer. Use **Download today's artwork** for an immediate first download.
+Do not run `install.sh` over an existing plugin-manager installation.
+
 ## Using the plugin
 
 Click the **open-book icon** in the bar.
@@ -87,6 +97,8 @@ The **Daily theme** tab scrolls when necessary. Schedule, retention, and
 </details>
 
 Screenshots show an actual retained download, not a simulated archive.
+The History screenshot previews the newest download; the Daily theme screenshot
+shows the currently selected theme, which can be an older retained entry.
 Example verse artwork shown within the UI is supplied by Logos/Biblia; it is
 not included as a full-resolution wallpaper in this repository.
 

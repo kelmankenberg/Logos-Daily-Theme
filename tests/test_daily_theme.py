@@ -196,6 +196,14 @@ class ThemeTests(unittest.TestCase):
             command.assert_any_call(["systemctl", "--user", "disable", "--now", "logos-daily-theme.timer"])
             command.assert_any_call(["systemctl", "--user", "stop", "logos-daily-theme.service"])
 
+    def test_theme_commands_wait_for_deferred_retints_before_service_exit(self):
+        with patch.object(theme.subprocess, "run") as process:
+            process.return_value.returncode = 0
+            process.return_value.stdout = ""
+            theme.run_command(["omarchy", "theme", "set", "tokyo-night"])
+        self.assertEqual(process.call_args.kwargs["env"]["OMARCHY_THEME_WAIT"], "1")
+        self.assertEqual(process.call_args.kwargs["stdin"], theme.subprocess.DEVNULL)
+
     def test_settings_reject_invalid_times_before_writing_units(self):
         for time in ("7:00", "24:00", "07:60", "07:00\nExecStart=bad"):
             with self.subTest(time=time), self.assertRaises(theme.ThemeError):
