@@ -28,11 +28,12 @@ Item {
     var archived = {id: "archived", title: "Previously downloaded theme",
       day: "2026-12-02", thumbnail: thumbnail}
     widget.snapshot = {config: {time: "07:00", retention: "month", enabled: true},
-      history: [active, archived], active: active.id}
+      history: [archived, active], active: "logos-daily-theme", active_entry: active.id}
     widget.selectedId = archived.id
     widget.draftTime = "08:35"
     widget.dirty = true
     Checks.check(widget.previewEntry.id === active.id, "Daily page must show the active theme")
+    Checks.check(widget.logosActive, "Stable selector theme is not recognized as Logos")
     Checks.check(named("titleIcon").text === "󰗚", "Book icon is missing from the heading")
 
     named("pageTabs").changed("history")
@@ -49,6 +50,10 @@ Item {
     named("pageTabs").changed("history")
     Checks.check(widget.selectedId === archived.id, "Tab change lost history selection")
     named("pageTabs").changed("daily")
+    widget.selectedId = ""
+    widget.loadSnapshot(JSON.stringify(widget.snapshot))
+    Checks.check(widget.selectedId === active.id, "Initial history selection ignored the active private entry")
+    widget.selectedId = archived.id
   }
 
   function checkSupport() {
@@ -83,6 +88,24 @@ Item {
     named("pageTabs").changed("daily")
     Checks.check(widget.draftTime === draft && widget.selectedId === selected,
       "Support tab lost settings or history selection")
+  }
+
+  function checkHistoryClicks() {
+    widget.helper = decodeURIComponent(Qt.resolvedUrl("history-click-helper.py").toString().replace(/^file:\/\//, ""))
+    widget.selectedTab = "history"
+    var list = named("historyList")
+    list.forceLayout()
+    var row = list.itemAtIndex(0)
+    Checks.check(row !== null, "History row was not created")
+    var mouse = Checks.find(row, function(item) { return item.objectName === "historyEntryMouse" })
+    Checks.check(mouse !== null, "History mouse area was not found")
+    widget.selectedId = "current"
+    mouse.clicked(null)
+    Checks.check(widget.selectedId === "archived" && !widget.busy,
+      "Single click must preview without applying")
+    widget.selectedId = "current"
+    mouse.doubleClicked(null)
+    Checks.check(widget.selectedId === "archived", "Double click did not select the clicked entry")
   }
 
   function checkThemeControls() {
@@ -144,10 +167,17 @@ Item {
           }
           else Checks.check(widget.snapshot.history.length > 0, "No real history available for screenshots")
           root.checkSupport()
-          if (!root.screenshotDir) {
+          if (!root.screenshotDir && !root.captureOnly) root.checkHistoryClicks()
+          else if (!root.screenshotDir) {
             console.log("QML_CHECKS_PASS")
             Qt.quit()
           }
+        } else if (root.step === 2 && !root.screenshotDir) {
+          Checks.check(!widget.busy && !widget.localError, "History application did not complete")
+          Checks.check(JSON.stringify(widget.snapshot.test_action) === JSON.stringify(["apply", "archived"]),
+            "Double click submitted the wrong application command")
+          console.log("QML_CHECKS_PASS")
+          Qt.quit()
         } else if (root.step === 2 || root.step === 4 || root.step === 6) {
           var filename = root.step === 2 ? "/daily.png" : root.step === 4 ? "/history.png" : "/support.png"
           root.popup.contentItem[0].grabToImage(function(image) {

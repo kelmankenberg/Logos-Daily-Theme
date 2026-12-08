@@ -25,7 +25,7 @@ BarWidget {
   property bool draftEnabled: false
   property bool savingSettings: false
   readonly property bool busy: action.running
-  readonly property string helper: decodeURIComponent(Qt.resolvedUrl("logos_daily_theme.py").toString().replace(/^file:\/\//, ""))
+  property string helper: decodeURIComponent(Qt.resolvedUrl("logos_daily_theme.py").toString().replace(/^file:\/\//, ""))
   readonly property string pluginVersion: {
     try {
       return Support.manifestVersion(manifestFile.text())
@@ -42,12 +42,13 @@ BarWidget {
   }
   readonly property var activeEntry: {
     for (var i = 0; i < snapshot.history.length; i++) {
-      if (snapshot.history[i].id === snapshot.active) return snapshot.history[i]
+      if (snapshot.history[i].id === (snapshot.active_entry || snapshot.active)) return snapshot.history[i]
     }
     return snapshot.history.length ? snapshot.history[0] : null
   }
   readonly property var previewEntry: selectedTab === "history" ? selectedEntry : activeEntry
-  readonly property bool logosActive: snapshot.history.some(function(entry) { return entry.id === snapshot.active })
+  readonly property bool logosActive: snapshot.active === "logos-daily-theme"
+    || snapshot.history.some(function(entry) { return entry.id === snapshot.active })
     || /^logos-daily-\d{4}-\d{2}-\d{2}-(dark|light)$/.test(snapshot.active)
   readonly property bool themeChangesEnabled: snapshot.config.apply_enabled !== false
   readonly property bool needsRestoreChoice: logosActive && !snapshot.restore_available
@@ -110,8 +111,9 @@ BarWidget {
       }
       var found = value.history.some(function(entry) { return entry.id === selectedId })
       if (!found) {
-        selectedId = value.history.some(function(entry) { return entry.id === value.active })
-          ? value.active : value.history.length ? value.history[0].id : ""
+        var activeId = value.active_entry || value.active
+        selectedId = value.history.some(function(entry) { return entry.id === activeId })
+          ? activeId : value.history.length ? value.history[0].id : ""
       }
     } catch (error) {
       console.error("Logos Daily Theme: " + error)
@@ -451,6 +453,7 @@ BarWidget {
           }
           ListView {
             id: historyList
+            objectName: "historyList"
             width: parent.width
             height: Math.min(contentHeight, Style.space(250))
             clip: true
@@ -491,16 +494,22 @@ BarWidget {
                   }
                   PlainText {
                     width: parent.width
-                    text: strings.t(root.snapshot.active === entryRow.modelData.id ? "history.currentEntry" : "history.entry")
+                    text: strings.t((root.snapshot.active_entry || root.snapshot.active) === entryRow.modelData.id
+                      ? "history.currentEntry" : "history.entry")
                       .arg(root.dateLabel(entryRow.modelData.day))
                     font.pixelSize: Style.font.caption
                   }
                 }
               }
               MouseArea {
+                objectName: "historyEntryMouse"
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.selectedId = entryRow.modelData.id
+                onDoubleClicked: {
+                  root.selectedId = entryRow.modelData.id
+                  root.invoke(["apply", entryRow.modelData.id])
+                }
               }
             }
           }

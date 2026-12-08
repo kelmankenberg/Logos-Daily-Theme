@@ -36,7 +36,7 @@
   "retention.month": "One month",
   "retention.two": "Two months",
   "retention.three": "Three months",
-  "retention.note": "Expired downloads and themes are removed together. The active theme is kept until you switch away. Applying history changes the desktop once without changing the automatic theme mode.",
+  "retention.note": "Click to preview; double-click to apply. Expired downloads and themes are removed together. The active theme is kept until you switch away. Applying history changes the desktop once without changing the automatic theme mode.",
   "save": "Save settings",
   "settings.unsaved": "Settings have unsaved changes. Downloads use the saved settings.",
   "history.title": "Theme history",

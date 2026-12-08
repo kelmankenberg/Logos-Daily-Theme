@@ -26,6 +26,7 @@ from PIL import Image, UnidentifiedImageError
 
 
 PLUGIN_ID = "kel.logos-daily-theme"
+THEME_ID = "logos-daily-theme"
 DAILY_URL = "https://biblia.com/verseoftheday"
 DEFAULTS = {"time": "07:00", "retention": "month", "enabled": False, "apply_enabled": True}
 RETENTIONS = ("week", "month", "two-months", "three-months")
@@ -45,7 +46,9 @@ class Paths:
         self.config = self.config_root / "logos-daily-theme" / "config.json"
         self.state_root = Path(os.environ.get("XDG_STATE_HOME", self.home / ".local/state"))
         self.state = self.state_root / "logos-daily-theme"
+        self.history = self.state / "history"
         self.themes = self.config_root / "omarchy/themes"
+        self.published = self.themes / THEME_ID
         self.units = self.config_root / "systemd/user"
         # Omarchy's own commands use this path independently of XDG_STATE_HOME.
         self.current = self.home / ".local/state/omarchy/current/theme.name"
@@ -299,11 +302,11 @@ def current_theme(paths):
         return ""
 
 
-def history(paths):
+def history(paths, root=None):
     entries = []
-    if not paths.themes.exists():
-        return entries
-    for folder in paths.themes.glob("logos-daily-*"):
+    roots = (root,) if root is not None else (paths.history, paths.themes)
+    seen = set()
+    for folder in (folder for base in roots for folder in base.glob("logos-daily-*")):
         if not ID_RE.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
             continue
         item = read_json(folder / "logos-daily.json")
@@ -324,8 +327,84 @@ def history(paths):
         entry.update(day=match[1], mode=match[2],
                      thumbnail=str(folder / "thumbnail.jpg"),
                      wallpaper=str(folder / "backgrounds" / wallpaper_file))
-        entries.append(entry)
+        if folder.name not in seen:
+            entries.append(entry)
+            seen.add(folder.name)
     return sorted(entries, key=lambda e: e["id"], reverse=True)
+
+
+def published_entry(paths):
+    if not paths.published.exists() and not paths.published.is_symlink():
+        return ""
+    if not paths.published.is_symlink():
+        raise ThemeError("A different local theme occupies Logos Daily Theme.")
+    target = paths.published.resolve()
+    for entry in history(paths, paths.history):
+        if target == (paths.history / entry["id"]).resolve():
+            return entry["id"]
+    raise ThemeError("Logos Daily Theme does not point to valid private history.")
+
+
+def publish_theme(paths, identifier):
+    if not any(entry["id"] == identifier for entry in history(paths, paths.history)):
+        raise ThemeError("Select an existing theme from the retained history.")
+    published_entry(paths)
+    paths.themes.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".logos-publish-", dir=paths.themes))
+    link = staging / THEME_ID
+    try:
+        link.symlink_to(paths.history / identifier, target_is_directory=True)
+        link.replace(paths.published)
+    finally:
+        link.unlink(missing_ok=True)
+        staging.rmdir()
+
+
+def migrate_history(paths):
+    legacy = history(paths, paths.themes)
+    if not legacy:
+        return
+    active = current_theme(paths)
+    displayed = paths.background.resolve()
+    previous = previous_theme(paths)
+    paths.history.mkdir(parents=True, exist_ok=True)
+    for entry in legacy:
+        source = paths.themes / entry["id"]
+        target = paths.history / entry["id"]
+        if target.exists() or target.is_symlink():
+            source_files = {file.relative_to(source) for file in source.rglob("*") if file.is_file()}
+            target_files = {file.relative_to(target) for file in target.rglob("*") if file.is_file()}
+            if (target.is_symlink() or source_files != target_files
+                    or any((source / file).read_bytes() != (target / file).read_bytes()
+                           for file in source_files)):
+                raise ThemeError("Private history conflicts with a legacy theme; no history was removed.")
+        else:
+            staging = Path(tempfile.mkdtemp(prefix=".logos-migrate-", dir=paths.history))
+            try:
+                shutil.copytree(source, staging, dirs_exist_ok=True, symlinks=True)
+                staging.rename(target)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging)
+    selected = active if any(entry["id"] == active for entry in legacy) else published_entry(paths)
+    if not selected:
+        selected = history(paths, paths.history)[0]["id"]
+    if active == selected:
+        apply_theme(paths, selected)
+    else:
+        publish_theme(paths, selected)
+    for entry in legacy:
+        source = paths.themes / entry["id"]
+        target = paths.history / entry["id"]
+        if displayed.is_relative_to(source):
+            run_command(["omarchy", "theme", "bg", "set", str(target / displayed.relative_to(source))])
+        if previous and previous["wallpaper"]:
+            wallpaper = Path(previous["wallpaper"])
+            if wallpaper.is_relative_to(source):
+                previous = {**previous, "wallpaper": str(target / wallpaper.relative_to(source))}
+                update_state(paths, previous_theme=previous)
+    for entry in legacy:
+        shutil.rmtree(paths.themes / entry["id"])
 
 
 def cutoff(today, retention):
@@ -340,15 +419,16 @@ def cutoff(today, retention):
 
 def prune(paths, config, today):
     oldest = cutoff(today, config["retention"])
-    active = current_theme(paths)
+    active = active_entry(paths)
+    published = published_entry(paths)
     previous = previous_theme(paths)
     remembered = Path(previous["wallpaper"]).resolve() if previous and previous["wallpaper"] else None
     for entry in history(paths):
         # Keep today's entry plus the preceding retention window; never remove
         # the active theme, displayed wallpaper, or remembered return wallpaper.
-        folder = paths.themes / entry["id"]
+        folder = Path(entry["wallpaper"]).parent.parent
         displayed = paths.background.resolve(strict=False)
-        if (date.fromisoformat(entry["day"]) <= oldest and entry["id"] != active
+        if (date.fromisoformat(entry["day"]) <= oldest and entry["id"] not in (active, published)
                 and not displayed.is_relative_to(folder.resolve())
                 and not (remembered and remembered.is_relative_to(folder.resolve()))):
             shutil.rmtree(folder)
@@ -358,14 +438,14 @@ def create_theme(paths, today, image_data, title, page_url, image_url):
     image = open_artwork(image_data)
     colors = palette(image)
     identifier = f"logos-daily-{today.isoformat()}-{colors['mode']}"
-    target = paths.themes / identifier
-    paths.themes.mkdir(parents=True, exist_ok=True)
+    target = paths.history / identifier
+    paths.history.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
         existing = next((e for e in history(paths) if e["id"] == identifier), None)
         if not existing:
             raise ThemeError("A different local theme already occupies today's theme name.")
         return identifier
-    staging = Path(tempfile.mkdtemp(prefix=".logos-daily-", dir=paths.themes))
+    staging = Path(tempfile.mkdtemp(prefix=".logos-daily-", dir=paths.history))
     try:
         (staging / "backgrounds").mkdir()
         # Retain exactly the downloaded image, including source branding.
@@ -411,8 +491,9 @@ def apply_theme(paths, identifier):
     if not Path(entry["wallpaper"]).is_file():
         raise ThemeError("The retained wallpaper is missing.")
     remember_previous_theme(paths)
-    run_command(["omarchy", "theme", "set", identifier])
-    if current_theme(paths) != identifier:
+    publish_theme(paths, identifier)
+    run_command(["omarchy", "theme", "set", THEME_ID])
+    if current_theme(paths) != THEME_ID:
         raise ThemeError("Omarchy did not confirm the requested theme.")
     run_command(["omarchy", "theme", "bg", "set",
                  entry["wallpaper"]])
@@ -434,7 +515,7 @@ def update_state(paths, **changes):
 
 def restorable_name(identifier):
     return (isinstance(identifier, str) and 0 < len(identifier) <= 128
-            and not identifier.startswith(".") and not ID_RE.fullmatch(identifier)
+            and not identifier.startswith(".") and identifier != THEME_ID and not ID_RE.fullmatch(identifier)
             and not re.search(r"[/<>\x00-\x1f\x7f]", identifier))
 
 
@@ -467,7 +548,7 @@ def theme_directory(identifier):
 
 def remember_previous_theme(paths):
     identifier = current_theme(paths)
-    if not identifier or ID_RE.fullmatch(identifier):
+    if not identifier or identifier == THEME_ID or ID_RE.fullmatch(identifier):
         return
     folder = theme_directory(identifier)
     wallpaper = None
@@ -487,7 +568,7 @@ def remember_previous_theme(paths):
 def restore_theme(paths, config, *, resume_on_update, identifier=None):
     if identifier is not None:
         previous = {"id": identifier, "wallpaper": None}
-    elif current_theme(paths) and not ID_RE.fullmatch(current_theme(paths)):
+    elif current_theme(paths) and current_theme(paths) != THEME_ID and not ID_RE.fullmatch(current_theme(paths)):
         remember_previous_theme(paths)
         previous = previous_theme(paths)
     else:
@@ -521,13 +602,18 @@ def resume_themes(paths, config, today):
     write_json(paths.config, {**config, "apply_enabled": True})
 
 
+def active_entry(paths):
+    active = current_theme(paths)
+    return published_entry(paths) if active == THEME_ID else active if ID_RE.fullmatch(active) else ""
+
+
 def status(paths):
     previous = previous_theme(paths)
     candidates = restore_themes()
     available = bool(previous and previous["id"] in candidates
                      and (previous["wallpaper"] is None or Path(previous["wallpaper"]).is_file()))
     return {"config": configuration(paths), "history": history(paths),
-            "active": current_theme(paths), **state(paths),
+            **state(paths), "active": current_theme(paths), "active_entry": active_entry(paths),
             "previous_theme": previous, "restore_themes": candidates, "restore_available": available}
 
 
@@ -536,6 +622,8 @@ def refresh(paths, config, today):
     identifier = create_theme(paths, today, image, title, page_url, image_url)
     if config["apply_enabled"]:
         apply_theme(paths, identifier)
+    elif not published_entry(paths):
+        publish_theme(paths, identifier)
     update_state(paths, last_success=today.isoformat(), last_error="")
     prune(paths, config, today)
 
@@ -598,6 +686,7 @@ def main(argv=None):
     commands.add_parser("refresh")
     commands.add_parser("scheduled")
     commands.add_parser("prune")
+    commands.add_parser("migrate")
     apply = commands.add_parser("apply")
     apply.add_argument("id")
     restore = commands.add_parser("restore")
@@ -617,6 +706,7 @@ def main(argv=None):
         with locked(paths):
             config = configuration(paths)
             today = date.today()
+            migrate_history(paths)
             if args.command == "configure":
                 config = validate_config({**config, "time": args.time, "retention": args.retention,
                                           "enabled": args.enabled == "true"})
@@ -644,6 +734,8 @@ def main(argv=None):
                 resume_themes(paths, config, today)
             elif args.command == "prune":
                 prune(paths, config, today)
+            elif args.command == "migrate":
+                update_state(paths, last_error="")
         print(json.dumps(status(paths)))
         return 0
     except (ThemeError, OSError, ValueError) as error:

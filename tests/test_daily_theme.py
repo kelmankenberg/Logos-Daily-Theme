@@ -4,6 +4,7 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -114,7 +115,8 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(Path(entry["wallpaper"]).read_bytes(), self.image_bytes)
         self.assertEqual(Path(entry["wallpaper"]).suffix, ".png")
         self.assertTrue(Path(entry["thumbnail"]).is_file())
-        self.assertTrue((self.paths.themes / identifier / "colors.toml").is_file())
+        self.assertTrue((self.paths.history / identifier / "colors.toml").is_file())
+        self.assertFalse((self.paths.themes / identifier).exists())
         self.assertEqual(self.create(day), identifier)
         self.assertEqual(len(theme.history(self.paths)), 1)
 
@@ -137,19 +139,20 @@ class ThemeTests(unittest.TestCase):
         remembered = self.create(date(2026, 10, 4))
         recent = self.create(date(2026, 12, 3))
         unowned = self.paths.themes / "logos-daily-2026-09-01-dark"
-        unowned.mkdir()
+        unowned.mkdir(parents=True)
         (unowned / "keep.txt").write_text("Not plugin-owned")
         self.paths.current.parent.mkdir(parents=True)
         self.paths.current.write_text(active)
-        self.paths.background.symlink_to(self.paths.themes / displayed / "backgrounds/wallpaper.png")
+        self.paths.background.symlink_to(self.paths.history / displayed / "backgrounds/wallpaper.png")
         theme.update_state(self.paths, previous_theme={
             "id": "tokyo-night",
-            "wallpaper": str(self.paths.themes / remembered / "backgrounds/wallpaper.png"),
+            "wallpaper": str(self.paths.history / remembered / "backgrounds/wallpaper.png"),
         })
         theme.prune(self.paths, {**theme.DEFAULTS, "retention": "month"}, date(2026, 12, 3))
-        self.assertFalse((self.paths.themes / expired).exists())
-        for identifier in (active, displayed, remembered, recent, unowned.name):
-            self.assertTrue((self.paths.themes / identifier).exists())
+        self.assertFalse((self.paths.history / expired).exists())
+        for identifier in (active, displayed, remembered, recent):
+            self.assertTrue((self.paths.history / identifier).exists())
+        self.assertTrue(unowned.exists())
 
     def test_apply_history_uses_exact_retained_wallpaper(self):
         identifier = self.create(date(2026, 12, 3))
@@ -166,6 +169,121 @@ class ThemeTests(unittest.TestCase):
                          ["omarchy", "theme", "bg", "set", theme.history(self.paths)[0]["wallpaper"]])
         with self.assertRaises(theme.ThemeError):
             theme.apply_theme(self.paths, "../../unrelated")
+
+    def test_daily_and_history_selections_reuse_one_selector_entry(self):
+        first = self.create(date(2026, 12, 3))
+        second = self.create(date(2026, 12, 4))
+        self.paths.current.parent.mkdir(parents=True)
+        with patch.object(theme, "run_command", side_effect=self.omarchy):
+            for identifier in (first, second, first):
+                theme.apply_theme(self.paths, identifier)
+                self.assertEqual(theme.current_theme(self.paths), theme.THEME_ID)
+                self.assertEqual(theme.active_entry(self.paths), identifier)
+                self.assertEqual(self.paths.published.resolve(), self.paths.history / identifier)
+                self.assertEqual([path.name for path in self.paths.themes.iterdir()], [theme.THEME_ID])
+        self.assertEqual(len(theme.history(self.paths)), 2)
+
+    def legacy_theme(self, day):
+        identifier = self.create(day)
+        self.paths.themes.mkdir(parents=True, exist_ok=True)
+        (self.paths.history / identifier).rename(self.paths.themes / identifier)
+        return identifier
+
+    def test_migration_preserves_selected_artwork_history_and_previous_theme(self):
+        first = self.legacy_theme(date(2026, 12, 3))
+        second = self.legacy_theme(date(2026, 12, 4))
+        self.paths.current.parent.mkdir(parents=True)
+        self.paths.current.write_text(first)
+        self.paths.background.symlink_to(self.paths.themes / first / "backgrounds/wallpaper.png")
+        previous = {"id": "tokyo-night", "wallpaper": None}
+        theme.update_state(self.paths, previous_theme=previous, last_success="2026-12-04")
+        before = {entry["id"]: Path(entry["wallpaper"]).read_bytes() for entry in theme.history(self.paths)}
+
+        def omarchy(args, **kwargs):
+            if args[:4] == ["omarchy", "theme", "bg", "set"]:
+                self.paths.background.unlink()
+                self.paths.background.symlink_to(args[4])
+            return self.omarchy(args)
+
+        with patch.object(theme, "run_command", side_effect=omarchy):
+            theme.migrate_history(self.paths)
+            theme.migrate_history(self.paths)
+        self.assertEqual(theme.active_entry(self.paths), first)
+        self.assertEqual(self.paths.background.resolve(),
+                         self.paths.history / first / "backgrounds/wallpaper.png")
+        self.assertEqual({entry["id"]: Path(entry["wallpaper"]).read_bytes()
+                          for entry in theme.history(self.paths)}, before)
+        self.assertEqual(theme.previous_theme(self.paths), previous)
+        self.assertEqual(theme.state(self.paths)["last_success"], "2026-12-04")
+        self.assertEqual({path.name for path in self.paths.themes.iterdir()}, {theme.THEME_ID})
+        self.assertTrue((self.paths.history / second).is_dir())
+
+    def test_migration_does_not_change_non_logos_desktop_or_unowned_folders(self):
+        identifier = self.legacy_theme(date(2026, 12, 3))
+        self.install_previous_theme()
+        unowned = self.paths.themes / "logos-daily-2026-11-30-dark"
+        unowned.mkdir()
+        (unowned / "keep.txt").write_text("Not plugin owned")
+        with patch.object(theme, "run_command", side_effect=self.omarchy) as command:
+            theme.migrate_history(self.paths)
+            self.assertFalse(any(call.args[0][:3] == ["omarchy", "theme", "set"]
+                                 for call in command.call_args_list))
+        self.assertEqual(theme.current_theme(self.paths), "tokyo-night")
+        self.assertEqual(theme.published_entry(self.paths), identifier)
+        self.assertTrue((unowned / "keep.txt").is_file())
+        self.assertFalse((self.paths.themes / identifier).exists())
+
+    def test_migration_remaps_displayed_and_remembered_legacy_wallpaper_paths(self):
+        identifier = self.legacy_theme(date(2026, 12, 3))
+        wallpaper = self.paths.themes / identifier / "backgrounds/wallpaper.png"
+        self.install_previous_theme()
+        self.paths.background.symlink_to(wallpaper)
+        theme.update_state(self.paths, previous_theme={"id": "tokyo-night", "wallpaper": str(wallpaper)})
+        with patch.object(theme, "run_command", side_effect=self.omarchy) as command:
+            theme.migrate_history(self.paths)
+            expected = str(self.paths.history / identifier / "backgrounds/wallpaper.png")
+            command.assert_any_call(["omarchy", "theme", "bg", "set", expected])
+        self.assertEqual(theme.previous_theme(self.paths)["wallpaper"], expected)
+        self.assertTrue(Path(expected).is_file())
+        self.assertEqual(theme.current_theme(self.paths), "tokyo-night")
+
+    def test_failed_migration_can_retry_without_losing_legacy_entries(self):
+        identifier = self.legacy_theme(date(2026, 12, 3))
+        self.paths.current.parent.mkdir(parents=True)
+        self.paths.current.write_text(identifier)
+        with patch.object(theme, "run_command", side_effect=theme.ThemeError("Apply failed")), \
+                self.assertRaises(theme.ThemeError):
+            theme.migrate_history(self.paths)
+        self.assertTrue((self.paths.themes / identifier).is_dir())
+        self.assertTrue((self.paths.history / identifier).is_dir())
+        with patch.object(theme, "run_command", side_effect=self.omarchy):
+            theme.migrate_history(self.paths)
+        self.assertFalse((self.paths.themes / identifier).exists())
+        self.assertEqual(theme.active_entry(self.paths), identifier)
+
+    def test_migration_rejects_conflicting_private_history_without_removing_either_copy(self):
+        identifier = self.legacy_theme(date(2026, 12, 3))
+        shutil.copytree(self.paths.themes / identifier, self.paths.history / identifier)
+        (self.paths.history / identifier / "colors.toml").write_text("Different palette")
+        with self.assertRaisesRegex(theme.ThemeError, "conflicts"):
+            theme.migrate_history(self.paths)
+        self.assertTrue((self.paths.themes / identifier / "colors.toml").is_file())
+        self.assertEqual((self.paths.history / identifier / "colors.toml").read_text(), "Different palette")
+
+    def test_published_selection_is_protected_from_retention_even_when_not_active(self):
+        identifier = self.create(date(2026, 10, 1))
+        theme.publish_theme(self.paths, identifier)
+        theme.prune(self.paths, theme.DEFAULTS, date(2026, 12, 7))
+        self.assertTrue(self.paths.published.is_dir())
+        self.assertTrue((self.paths.history / identifier).is_dir())
+
+    def test_unowned_single_theme_target_is_not_overwritten(self):
+        identifier = self.create(date(2026, 12, 3))
+        self.paths.published.mkdir(parents=True)
+        with self.assertRaisesRegex(theme.ThemeError, "different local theme"):
+            theme.publish_theme(self.paths, identifier)
+        self.assertTrue(self.paths.published.is_dir())
+        self.assertFalse(self.paths.published.is_symlink())
 
     def test_failed_apply_does_not_mark_download_as_successful(self):
         with patch.object(theme, "daily_artwork", return_value=(self.image_bytes, "Verse", "", "")), \
@@ -269,8 +387,15 @@ class ThemeTests(unittest.TestCase):
             apply.assert_not_called()
         self.assertEqual(theme.current_theme(self.paths), "tokyo-night")
         self.assertEqual(len(theme.history(self.paths)), 1)
-        self.assertEqual(theme.state(self.paths)["last_success"], "2026-12-03")
-        self.assertTrue(theme.scheduled_due(config, theme.state(self.paths), datetime(2026, 12, 4, 7, 0)))
+        published = theme.published_entry(self.paths)
+        self.assertTrue(published)
+        with patch.object(theme, "daily_artwork", return_value=(self.image_bytes, "Another verse", "", "")):
+            theme.refresh(self.paths, config, date(2026, 12, 4))
+        self.assertEqual(theme.published_entry(self.paths), published)
+        self.assertEqual(len(theme.history(self.paths)), 2)
+        self.assertEqual(theme.current_theme(self.paths), "tokyo-night")
+        self.assertEqual(theme.state(self.paths)["last_success"], "2026-12-04")
+        self.assertTrue(theme.scheduled_due(config, theme.state(self.paths), datetime(2026, 12, 5, 7, 0)))
 
     def test_temporary_restore_applies_again_at_next_update_but_persistent_pause_does_not(self):
         for resume_on_update in (True, False):
@@ -328,7 +453,8 @@ class ThemeTests(unittest.TestCase):
                 patch.object(theme, "daily_artwork") as download:
             theme.resume_themes(self.paths, config, date(2026, 12, 3))
             download.assert_not_called()
-        self.assertEqual(theme.current_theme(self.paths), identifier)
+        self.assertEqual(theme.current_theme(self.paths), theme.THEME_ID)
+        self.assertEqual(theme.active_entry(self.paths), identifier)
         self.assertEqual(theme.previous_theme(self.paths)["id"], folder.name)
         self.assertTrue(theme.configuration(self.paths)["apply_enabled"])
 

@@ -6,11 +6,13 @@ desktop, with a matching, automatically generated color palette.
 An **unofficial** Omarchy bar plugin. No Logos installation, account, or API key
 is needed.
 
-**Testing status:** a scheduled update on December 4, 2026 successfully
-downloaded new artwork after the December 3 download. Version 1.1.1 also makes
-theme commands wait for Omarchy's deferred application-color updates before
-the scheduled service exits. Longer-term scheduling and source availability
-remain subject to further use; this is not an official Logos integration.
+**Current version: 1.2.1.** History entries now apply on double-click, and only
+one Logos Daily Theme appears in Omarchy's theme selector. See the
+[changelog](CHANGELOG.md) for version history and migration details.
+
+Actual retained downloads span December 3-7, 2026. Longer-term scheduling and
+source availability remain subject to further use; this is not an official
+Logos integration.
 
 ![Daily theme, History, and Support tabs in Logos Daily Theme](preview.png)
 
@@ -22,6 +24,8 @@ remain subject to further use; this is not an official Logos integration.
 - Restore your previous Omarchy theme until the next update, or pause theme
   changes indefinitely while daily downloads continue.
 - Retain artwork and themes for a week, one month, two months, or three months.
+- Keep a single **Logos Daily Theme** entry in Omarchy's theme selector;
+  daily updates and History selections replace its contents.
 - Preview and reapply retained themes from a dedicated **History** tab.
 - Open version-prefilled bug reports and feature requests from **Support**.
 
@@ -76,7 +80,7 @@ The **Daily theme** tab scrolls when necessary. Schedule, retention, and
 | Tab | What it does |
 | --- | --- |
 | **Daily theme** | Download today's artwork, restore your Omarchy theme, pause or resume theme changes, choose the daily download time, and set retention. Click **Save settings** after editing the schedule. |
-| **History** | Select an entry to preview it, then click **Apply selected** to restore its palette and exact wallpaper. |
+| **History** | Click an entry to preview it. Double-click to apply its palette and exact wallpaper, or use **Apply selected**. |
 | **Support** | View the installed version, report a bug, request a feature, or open this repository. |
 
 <details>
@@ -149,16 +153,20 @@ Repeated downloads on the same day reuse that day's theme.
 
 ### Where files are stored
 
-Downloads go into the generated theme folders, **not your Downloads folder**.
+Downloads go into the plugin's private history, **not your Downloads folder**
+or Omarchy's theme list. Only the selected entry is exposed to Omarchy through
+one stable **Logos Daily Theme** link. Applying a different day updates that
+link rather than adding another theme to the selector.
 
 | Data | Default location |
 | --- | --- |
 | Settings | `~/.config/logos-daily-theme/config.json` |
-| Artwork and themes | `~/.config/omarchy/themes/logos-daily-YYYY-MM-DD-{dark,light}/` |
+| Retained artwork and palettes | `~/.local/state/logos-daily-theme/history/logos-daily-YYYY-MM-DD-{dark,light}/` |
+| Single Omarchy theme entry | `~/.config/omarchy/themes/logos-daily-theme` (link to selected history entry) |
 | Status and last error | `~/.local/state/logos-daily-theme/status.json` |
 | Schedule units | `~/.config/systemd/user/logos-daily-theme.{timer,service}` |
 
-Each theme includes `colors.toml`, `backgrounds/wallpaper.*`, a thumbnail,
+Each history entry includes `colors.toml`, `backgrounds/wallpaper.*`, a thumbnail,
 and ownership metadata. The helper honors the corresponding XDG configuration
 and state directories; Omarchy's own path support depends on its installed
 version.
@@ -211,12 +219,20 @@ omarchy plugin validate .
 install -m 0644 manifest.json BarWidget.qml PlainText.qml TimePicker.qml \
   Support.js logos_daily_theme.py LICENSE README.md "$target/"
 install -m 0644 i18n/en.json "$target/i18n/"
+python3 "$target/logos_daily_theme.py" migrate
 omarchy restart shell
 ```
 
 This preserves your settings, schedule, retained themes, and active wallpaper.
 If you installed through Omarchy's Git-based plugin manager instead, use
 `omarchy plugin update kel.logos-daily-theme` and restart the shell.
+
+Version 1.2.0 migrates plugin-owned daily theme folders into private history.
+Run the `migrate` command above after updating to clean up the selector
+immediately; other actions and scheduled updates also perform this migration.
+The selected artwork, retained history, restore target, and schedule are
+preserved. If a Logos theme is active, migration reapplies the same artwork
+and palette under the stable name. Unrelated or unowned folders are not removed.
 
 ## Removal
 
@@ -231,9 +247,9 @@ rm -- "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/logos-daily-theme.timer" \
 systemctl --user daemon-reload
 ```
 
-Settings, status, and downloaded themes are intentionally retained. Switch to
-another theme before manually deleting any generated theme folder, and delete
-only folders whose `logos-daily.json` ownership marker is
+Settings, status, and private history are intentionally retained. Switch to
+another theme before removing the `logos-daily-theme` link or manually deleting
+any history entry, and delete only folders whose `logos-daily.json` ownership marker is
 `kel.logos-daily-theme`. Removing the widget does not restore your previous
 theme automatically; use a restore button first if desired.
 
