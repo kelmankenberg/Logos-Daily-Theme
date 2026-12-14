@@ -7,6 +7,7 @@ import colorsys
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 import fcntl
+import math
 from html.parser import HTMLParser
 from io import BytesIO
 import json
@@ -22,13 +23,14 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 PLUGIN_ID = "kel.logos-daily-theme"
 THEME_ID = "logos-daily-theme"
 DAILY_URL = "https://biblia.com/verseoftheday"
-DEFAULTS = {"time": "07:00", "retention": "month", "enabled": False, "apply_enabled": True}
+DEFAULTS = {"time": "07:00", "retention": "month", "enabled": False, "apply_enabled": True,
+            "wallpaper_fit": "fill"}
 RETENTIONS = ("week", "month", "two-months", "three-months")
 ID_RE = re.compile(r"logos-daily-(\d{4}-\d{2}-\d{2})-(dark|light)")
 TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
@@ -95,6 +97,8 @@ def validate_config(config):
         config = {key: value for key, value in config.items() if key != "mode"}
     if isinstance(config, dict) and set(config) == legacy_keys:
         config = {**config, "apply_enabled": True}
+    if isinstance(config, dict) and set(config) == set(DEFAULTS) - {"wallpaper_fit"}:
+        config = {**config, "wallpaper_fit": "fill"}
     if not isinstance(config, dict) or set(config) != set(DEFAULTS):
         raise ThemeError("Invalid settings structure.")
     if not isinstance(config["time"], str) or not TIME_RE.fullmatch(config["time"]):
@@ -103,6 +107,8 @@ def validate_config(config):
         raise ThemeError("Choose one week, one month, two months, or three months.")
     if type(config["enabled"]) is not bool or type(config["apply_enabled"]) is not bool:
         raise ThemeError("Invalid schedule or automatic theme setting.")
+    if config["wallpaper_fit"] not in ("fill", "fit"):
+        raise ThemeError("Invalid wallpaper display setting.")
     return config
 
 
@@ -219,8 +225,8 @@ def open_artwork(data):
                 if original.format not in ("JPEG", "PNG", "WEBP"):
                     raise ThemeError("Unsupported artwork image format.")
                 w, h = original.size
-                if w < 1920 or h < 1080 or w * h > 20_000_000 or abs(w / h - 16 / 9) > .03:
-                    raise ThemeError("The source did not provide a full-HD widescreen image.")
+                if w * h > 20_000_000:
+                    raise ThemeError("The downloaded artwork is not a valid, safely sized image.")
                 original.load()
                 return original.convert("RGB")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError,
@@ -448,7 +454,6 @@ def create_theme(paths, today, image_data, title, page_url, image_url):
     staging = Path(tempfile.mkdtemp(prefix=".logos-daily-", dir=paths.history))
     try:
         (staging / "backgrounds").mkdir()
-        # Retain exactly the downloaded image, including source branding.
         suffix = ".png" if image_data.startswith(b"\x89PNG") else (
             ".jpg" if image_data.startswith(b"\xff\xd8") else ".webp")
         wallpaper_file = f"wallpaper{suffix}"
@@ -484,6 +489,80 @@ def run_command(args, timeout=90):
     return result.stdout.strip()
 
 
+def display_ratios():
+    try:
+        monitors = json.loads(run_command(["hyprctl", "-j", "monitors"]))
+    except (ValueError, TypeError) as error:
+        raise ThemeError("Could not read connected display dimensions.") from error
+    if not isinstance(monitors, list) or not monitors or len(monitors) > 32:
+        raise ThemeError("Could not read connected display dimensions.")
+    ratios = []
+    for monitor in monitors:
+        if not isinstance(monitor, dict):
+            raise ThemeError("Invalid connected display dimensions.")
+        if monitor.get("disabled", False):
+            continue
+        width, height, transform = monitor.get("width"), monitor.get("height"), monitor.get("transform")
+        if (type(width) is not int or type(height) is not int or type(transform) is not int
+                or not 1 <= width <= 32768 or not 1 <= height <= 32768 or transform not in range(8)):
+            raise ThemeError("Invalid connected display dimensions.")
+        if transform in (1, 3, 5, 7):
+            width, height = height, width
+        ratio = width / height
+        if not 1 / 16 <= ratio <= 16:
+            raise ThemeError("Unsupported connected display proportions.")
+        ratios.append(ratio)
+    if not ratios:
+        raise ThemeError("No connected displays are available.")
+    return ratios
+
+
+def wallpaper_for_display(paths, entry, config):
+    source = Path(entry["wallpaper"])
+    if config["wallpaper_fit"] == "fill":
+        return str(source)
+    ratios = display_ratios()
+    if source.stat().st_size > 20_000_000:
+        raise ThemeError("The retained artwork is too large.")
+    image = open_artwork(source.read_bytes())
+    height = min(2160, max(1080, image.height), math.floor(math.sqrt(19_000_000 / max(ratios))))
+    width = math.ceil(height * max(ratios))
+    available_width = max(1, math.floor(height * min(ratios)) - 2)
+    image = ImageOps.contain(image, (available_width, height - 2), Image.Resampling.LANCZOS)
+    background = palette(image)["background"]
+    canvas = Image.new("RGB", (width, height), background)
+    canvas.paste(image, ((width - image.width) // 2, (height - image.height) // 2))
+    folder = source.parent.parent
+    first, second = folder / "fitted-a.png", folder / "fitted-b.png"
+    target = second if paths.background.resolve(strict=False) == first.resolve() else first
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as out:
+        temporary = Path(out.name)
+    try:
+        canvas.save(temporary)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(target)
+
+
+def apply_wallpaper(paths, entry, config):
+    run_command(["omarchy", "theme", "bg", "set", wallpaper_for_display(paths, entry, config)])
+
+
+def refit_active_wallpaper(paths, config):
+    identifier = active_entry(paths)
+    entry = next((e for e in history(paths) if e["id"] == identifier), None)
+    if not entry:
+        return
+    source = Path(entry["wallpaper"])
+    folder = source.parent.parent
+    displayed = paths.background.resolve(strict=False)
+    owned = (source.resolve(), (folder / "fitted-a.png").resolve(),
+             (folder / "fitted-b.png").resolve())
+    if displayed in owned:
+        apply_wallpaper(paths, entry, config)
+
+
 def apply_theme(paths, identifier):
     entry = next((e for e in history(paths) if e["id"] == identifier), None)
     if not ID_RE.fullmatch(identifier) or not entry:
@@ -495,8 +574,7 @@ def apply_theme(paths, identifier):
     run_command(["omarchy", "theme", "set", THEME_ID])
     if current_theme(paths) != THEME_ID:
         raise ThemeError("Omarchy did not confirm the requested theme.")
-    run_command(["omarchy", "theme", "bg", "set",
-                 entry["wallpaper"]])
+    apply_wallpaper(paths, entry, configuration(paths))
 
 
 def state(paths):
@@ -687,6 +765,7 @@ def main(argv=None):
     commands.add_parser("scheduled")
     commands.add_parser("prune")
     commands.add_parser("migrate")
+    commands.add_parser("refit")
     apply = commands.add_parser("apply")
     apply.add_argument("id")
     restore = commands.add_parser("restore")
@@ -697,6 +776,7 @@ def main(argv=None):
     configure.add_argument("--time", required=True)
     configure.add_argument("--retention", choices=RETENTIONS, required=True)
     configure.add_argument("--enabled", choices=("true", "false"), required=True)
+    configure.add_argument("--wallpaper-fit", choices=("fill", "fit"))
     args = parser.parse_args(argv)
     paths = Paths()
     try:
@@ -708,10 +788,14 @@ def main(argv=None):
             today = date.today()
             migrate_history(paths)
             if args.command == "configure":
+                previous_fit = config["wallpaper_fit"]
                 config = validate_config({**config, "time": args.time, "retention": args.retention,
-                                          "enabled": args.enabled == "true"})
+                                          "enabled": args.enabled == "true",
+                                          "wallpaper_fit": args.wallpaper_fit or previous_fit})
                 write_json(paths.config, config)
                 write_units(paths, config)
+                if config["wallpaper_fit"] != previous_fit:
+                    refit_active_wallpaper(paths, config)
                 prune(paths, config, today)
                 update_state(paths)
             elif args.command == "refresh":
@@ -736,6 +820,9 @@ def main(argv=None):
                 prune(paths, config, today)
             elif args.command == "migrate":
                 update_state(paths, last_error="")
+            elif args.command == "refit":
+                if config["wallpaper_fit"] == "fit":
+                    refit_active_wallpaper(paths, config)
         print(json.dumps(status(paths)))
         return 0
     except (ThemeError, OSError, ValueError) as error:

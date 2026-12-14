@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 import logos_daily_theme as theme
 
@@ -119,6 +119,79 @@ class ThemeTests(unittest.TestCase):
         self.assertFalse((self.paths.themes / identifier).exists())
         self.assertEqual(self.create(day), identifier)
         self.assertEqual(len(theme.history(self.paths)), 1)
+
+    def test_nonconforming_artwork_is_retained_without_cropping(self):
+        image = Image.new("RGB", (1920, 1047), "blue")
+        source = BytesIO()
+        image.save(source, format="PNG")
+
+        theme.create_theme(self.paths, date(2026, 12, 14), source.getvalue(), "Title", "", "")
+        self.assertEqual(Path(theme.history(self.paths)[0]["wallpaper"]).read_bytes(), source.getvalue())
+        with Image.open(theme.history(self.paths)[0]["wallpaper"]) as wallpaper:
+            self.assertEqual(wallpaper.size, (1920, 1047))
+
+    def test_fit_keeps_original_visible_on_mixed_displays(self):
+        image = Image.new("RGB", (240, 180), "red")
+        source = BytesIO()
+        image.save(source, format="PNG")
+        theme.create_theme(self.paths, date(2026, 12, 14), source.getvalue(), "Title", "", "")
+        entry = theme.history(self.paths)[0]
+        ratios = [16 / 9, 9 / 16]
+        with patch.object(theme, "display_ratios", return_value=ratios):
+            output = theme.wallpaper_for_display(self.paths, entry, {**theme.DEFAULTS, "wallpaper_fit": "fit"})
+        with Image.open(output) as canvas:
+            background = Image.new("RGB", canvas.size, canvas.getpixel((0, 0)))
+            bounds = ImageChops.difference(canvas.convert("RGB"), background).getbbox()
+            self.assertIsNotNone(bounds)
+            for ratio in ratios:
+                visible_width = canvas.height * ratio
+                self.assertGreaterEqual(bounds[0], (canvas.width - visible_width) / 2)
+                self.assertLessEqual(bounds[2], (canvas.width + visible_width) / 2)
+                self.assertGreaterEqual(bounds[1], 0)
+                self.assertLessEqual(bounds[3], canvas.height)
+        self.assertEqual(Path(entry["wallpaper"]).read_bytes(), source.getvalue())
+
+    def test_display_ratios_account_for_rotated_monitors(self):
+        monitors = [{"width": 1920, "height": 1080, "transform": 0},
+                    {"width": 1920, "height": 1080, "transform": 1}]
+        with patch.object(theme, "run_command", return_value=json.dumps(monitors)):
+            self.assertEqual(theme.display_ratios(), [16 / 9, 9 / 16])
+        with patch.object(theme, "run_command", return_value="[]"), self.assertRaises(theme.ThemeError):
+            theme.display_ratios()
+
+    def test_refit_does_not_replace_an_unrelated_wallpaper(self):
+        identifier = self.create(date(2026, 12, 14))
+        self.paths.current.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.current.write_text(identifier)
+        self.paths.background.symlink_to(self.root / "other-wallpaper.png")
+        with patch.object(theme, "apply_wallpaper") as apply:
+            theme.refit_active_wallpaper(self.paths, {**theme.DEFAULTS, "wallpaper_fit": "fit"})
+            apply.assert_not_called()
+            self.paths.background.unlink()
+            self.paths.background.symlink_to(theme.history(self.paths)[0]["wallpaper"])
+            theme.refit_active_wallpaper(self.paths, {**theme.DEFAULTS, "wallpaper_fit": "fit"})
+            apply.assert_called_once()
+
+    def test_fit_setting_validates_and_migrates_existing_config(self):
+        old = {key: value for key, value in theme.DEFAULTS.items() if key != "wallpaper_fit"}
+        self.assertEqual(theme.validate_config(old)["wallpaper_fit"], "fill")
+        for value in ("stretch", "", None):
+            with self.subTest(value=value), self.assertRaises(theme.ThemeError):
+                theme.validate_config({**theme.DEFAULTS, "wallpaper_fit": value})
+
+    def test_saving_fit_setting_updates_current_logos_wallpaper(self):
+        identifier = self.create(date.today())
+        self.paths.current.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.current.write_text(identifier)
+        self.paths.background.symlink_to(theme.history(self.paths)[0]["wallpaper"])
+        with patch.object(theme, "write_units"), patch.object(theme, "restore_themes", return_value=[]), \
+                patch.object(theme, "apply_wallpaper") as apply, \
+                patch("sys.stdout", new_callable=StringIO):
+            self.assertEqual(theme.main(["configure", "--time", "07:00", "--retention", "month",
+                                         "--enabled", "false", "--wallpaper-fit", "fit"]), 0)
+        self.assertEqual(theme.configuration(self.paths)["wallpaper_fit"], "fit")
+        self.assertEqual(apply.call_args.args[1]["id"], identifier)
+        self.assertEqual(apply.call_args.args[2]["wallpaper_fit"], "fit")
 
     def test_invalid_images_do_not_leave_partial_themes(self):
         for data in (b"not an image", self.image_bytes[:100]):
@@ -336,6 +409,7 @@ class ThemeTests(unittest.TestCase):
                 })
                 self.assertEqual(theme.configuration(self.paths), {
                     "time": "08:35", "retention": "two-months", "enabled": True, "apply_enabled": True,
+                    "wallpaper_fit": "fill",
                 })
         self.assertEqual(theme.history(self.paths)[0]["id"], identifier)
 

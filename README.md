@@ -6,19 +6,19 @@ desktop, with a matching, automatically generated color palette.
 An **unofficial** Omarchy bar plugin. No Logos installation, account, or API key
 is needed.
 
-**Current version: 1.2.1.** History entries now apply on double-click, and only
-one Logos Daily Theme appears in Omarchy's theme selector. See the
+**Current version: 1.3.0.** Choose Fill or Fit for daily artwork, including
+images that are not full-HD or 16:9. See the
 [changelog](CHANGELOG.md) for version history and migration details.
 
-Actual retained downloads span December 3-7, 2026. Longer-term scheduling and
-source availability remain subject to further use; this is not an official
-Logos integration.
+Longer-term scheduling and source availability remain subject to further use;
+this is not an official Logos integration.
 
-![Daily theme, History, and Support tabs in Logos Daily Theme](preview.png)
+![Daily theme, History, and Support tabs](preview.png)
 
 ## Features
 
 - Download the daily widescreen verse artwork and apply it as your wallpaper.
+- Choose Fill to cover screens or Fit to keep the entire image visible.
 - Generate a readable Omarchy palette from the image's colors automatically.
 - Schedule updates at your chosen local time using hour and minute pickers.
 - Restore your previous Omarchy theme until the next update, or pause theme
@@ -30,8 +30,15 @@ Logos integration.
 - Open version-prefilled bug reports and feature requests from **Support**.
 
 There is no Dark/Light/System selector. The image determines the generated
-palette, including Omarchy's internal palette mode. The downloaded wallpaper
-is not recolored or modified.
+palette, including Omarchy's internal palette mode. The original downloaded
+wallpaper is retained unchanged.
+
+Fill (the default) lets Omarchy zoom and crop the image to each screen; text or
+branding at the edges may be cut off. Fit uses a padded image so the whole
+artwork remains visible on all connected displays. Since Omarchy uses one
+shared wallpaper, displays with different proportions can have extra borders.
+Fit updates when displays are connected or disconnected; reapply the wallpaper
+after changing a display's resolution or rotation.
 
 ## Installation
 
@@ -79,7 +86,7 @@ The **Daily theme** tab scrolls when necessary. Schedule, retention, and
 
 | Tab | What it does |
 | --- | --- |
-| **Daily theme** | Download today's artwork, restore your Omarchy theme, pause or resume theme changes, choose the daily download time, and set retention. Click **Save settings** after editing the schedule. |
+| **Daily theme** | Download today's artwork, restore your Omarchy theme, pause or resume theme changes, and choose the schedule, wallpaper display, and retention. Click **Save settings** after editing settings. |
 | **History** | Click an entry to preview it. Double-click to apply its palette and exact wallpaper, or use **Apply selected**. |
 | **Support** | View the installed version, report a bug, request a feature, or open this repository. |
 
@@ -88,7 +95,11 @@ The **Daily theme** tab scrolls when necessary. Schedule, retention, and
 
 ### Daily theme
 
-![Daily theme settings with a real downloaded verse image](docs/images/daily.png)
+![Daily theme with example artwork](docs/images/daily.png)
+
+### Wallpaper settings
+
+![Wallpaper display and retention settings](docs/images/settings.png)
 
 ### History
 
@@ -100,11 +111,8 @@ The **Daily theme** tab scrolls when necessary. Schedule, retention, and
 
 </details>
 
-Screenshots show an actual retained download, not a simulated archive.
-The History screenshot previews the newest download; the Daily theme screenshot
-shows the currently selected theme, which can be an older retained entry.
-Example verse artwork shown within the UI is supplied by Logos/Biblia; it is
-not included as a full-resolution wallpaper in this repository.
+Screenshots use example artwork and simulated history entries to show the
+interface without redistributing downloaded verse artwork.
 
 ### Scheduling and retention
 
@@ -167,7 +175,8 @@ link rather than adding another theme to the selector.
 | Schedule units | `~/.config/systemd/user/logos-daily-theme.{timer,service}` |
 
 Each history entry includes `colors.toml`, `backgrounds/wallpaper.*`, a thumbnail,
-and ownership metadata. The helper honors the corresponding XDG configuration
+and ownership metadata. Fit mode also generates padded copies outside the
+backgrounds folder. The helper honors the corresponding XDG configuration
 and state directories; Omarchy's own path support depends on its installed
 version.
 
@@ -258,8 +267,9 @@ theme automatically; use a restore button first if desired.
 The helper follows [Biblia's Verse of the Day](https://biblia.com/verseoftheday),
 extracts its public `files.logoscdn.com` artwork URL, and requests a
 1920-pixel-wide image. It uses HTTPS host allowlists, bounded downloads,
-timeouts, and image validation. The artwork can include Logos branding, which
-is preserved. The source may change on its own schedule; the plugin cannot
+timeouts, and image validation. The artwork can include Logos branding; Fill
+may crop content at the edges, but the original image is retained. The source
+may change on its own schedule; the plugin cannot
 guarantee that it always matches the Logos desktop Dashboard.
 
 Requests go to Biblia/Logos servers, which receive normal connection metadata

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 - 2026-12-14
+
+- Accept safely sized daily artwork even when it is not full-HD or 16:9.
+- Add Fill and Fit wallpaper options while retaining the original artwork.
+- Keep the full image visible across connected displays in Fit mode using a
+  shared padded wallpaper; mixed display proportions may add extra borders.
+
 ## 1.2.1 - 2026-12-07
 
 - Double-click a History entry to apply its artwork and palette immediately.

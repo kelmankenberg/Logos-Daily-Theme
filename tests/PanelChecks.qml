@@ -12,11 +12,27 @@ Item {
   property int step: 0
   readonly property string screenshotDir: Quickshell.env("LOGOS_QML_SCREENSHOTS")
   readonly property bool captureOnly: Quickshell.env("LOGOS_QML_CAPTURE_ONLY") === "1"
+  readonly property bool demoCapture: Quickshell.env("LOGOS_QML_DEMO") === "1"
 
   function named(name) {
     var item = Checks.find(widget, function(candidate) { return candidate.objectName === name })
     Checks.check(item !== null, "Missing control: " + name)
     return item
+  }
+
+  function loadDemo() {
+    var thumbnail = decodeURIComponent(Qt.resolvedUrl("thumbnail.svg").toString().replace(/^file:\/\//, ""))
+    widget.snapshot = {
+      config: {time: "07:00", retention: "month", enabled: true, apply_enabled: true, wallpaper_fit: "fill"},
+      history: [
+        {id: "example-today", title: "Example artwork", day: "2026-12-14", thumbnail: thumbnail},
+        {id: "example-earlier", title: "Earlier example", day: "2026-12-13", thumbnail: thumbnail}
+      ],
+      active: "logos-daily-theme", active_entry: "example-today", last_success: "2026-12-14",
+      restore_available: true, restore_themes: []
+    }
+    widget.selectedId = "example-today"
+    widget.draftEnabled = true
   }
 
   function checkPages() {
@@ -35,6 +51,10 @@ Item {
     Checks.check(widget.previewEntry.id === active.id, "Daily page must show the active theme")
     Checks.check(widget.logosActive, "Stable selector theme is not recognized as Logos")
     Checks.check(named("titleIcon").text === "󰗚", "Book icon is missing from the heading")
+    named("wallpaperFit").changed("fit")
+    Checks.check(widget.draftWallpaperFit === "fit" && widget.dirty,
+      "Wallpaper fit setting did not update the draft")
+    named("wallpaperFit").changed("fill")
 
     named("pageTabs").changed("history")
     Checks.check(widget.selectedTab === "history", "History tab did not activate")
@@ -165,6 +185,7 @@ Item {
             root.checkPages()
             root.checkThemeControls()
           }
+          else if (root.demoCapture) root.loadDemo()
           else Checks.check(widget.snapshot.history.length > 0, "No real history available for screenshots")
           root.checkSupport()
           if (!root.screenshotDir && !root.captureOnly) root.checkHistoryClicks()
@@ -178,17 +199,21 @@ Item {
             "Double click submitted the wrong application command")
           console.log("QML_CHECKS_PASS")
           Qt.quit()
-        } else if (root.step === 2 || root.step === 4 || root.step === 6) {
-          var filename = root.step === 2 ? "/daily.png" : root.step === 4 ? "/history.png" : "/support.png"
+        } else if (root.step === 2 || root.step === 4 || root.step === 6 || root.step === 8) {
+          var filename = root.step === 2 ? "/daily.png" : root.step === 4 ? "/settings.png"
+            : root.step === 6 ? "/history.png" : "/support.png"
           root.popup.contentItem[0].grabToImage(function(image) {
             Checks.check(image.saveToFile(root.screenshotDir + filename), "Could not save screenshot")
           })
         } else if (root.step === 3) {
+          var scroll = root.named("popupScroll")
+          scroll.contentY = Math.max(0, scroll.contentHeight - scroll.height)
+        } else if (root.step === 5) {
           widget.selectedTab = "history"
           if (root.captureOnly) widget.selectedId = widget.snapshot.history[0].id
-        } else if (root.step === 5) {
-          widget.selectedTab = "support"
         } else if (root.step === 7) {
+          widget.selectedTab = "support"
+        } else if (root.step === 9) {
           console.log("QML_CHECKS_PASS")
           Qt.quit()
         }

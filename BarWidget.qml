@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC
+import Quickshell
 import Quickshell.Io as Io
 import qs.Commons
 import qs.Commons as Commons
@@ -14,7 +15,7 @@ BarWidget {
 
   property bool popupOpen: false
   property string selectedTab: "daily"
-  property var snapshot: ({config: {time: "07:00", retention: "month", enabled: false, apply_enabled: true},
+  property var snapshot: ({config: {time: "07:00", retention: "month", enabled: false, apply_enabled: true, wallpaper_fit: "fill"},
     history: [], active: "", restore_themes: [], previous_theme: null, restore_available: false})
   property string selectedId: ""
   property string restoreChoice: ""
@@ -23,6 +24,7 @@ BarWidget {
   property string draftTime: "07:00"
   property string draftRetention: "month"
   property bool draftEnabled: false
+  property string draftWallpaperFit: "fill"
   property bool savingSettings: false
   readonly property bool busy: action.running
   property string helper: decodeURIComponent(Qt.resolvedUrl("logos_daily_theme.py").toString().replace(/^file:\/\//, ""))
@@ -108,6 +110,7 @@ BarWidget {
         draftTime = value.config.time
         draftRetention = value.config.retention
         draftEnabled = value.config.enabled
+        draftWallpaperFit = value.config.wallpaper_fit || "fill"
       }
       var found = value.history.some(function(entry) { return entry.id === selectedId })
       if (!found) {
@@ -127,7 +130,7 @@ BarWidget {
     return new Date(day + "T12:00:00").toLocaleDateString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
   }
 
-  Component.onCompleted: refreshStatus()
+  Component.onCompleted: { refreshStatus(); displayRefresh.restart() }
   onPopupOpenChanged: if (popupOpen) refreshStatus()
   onSelectedTabChanged: if (popupScroll) popupScroll.contentY = 0
 
@@ -161,6 +164,22 @@ BarWidget {
     running: root.popupOpen && !root.busy
     onTriggered: root.refreshStatus()
   }
+  Connections {
+    target: Quickshell
+    function onScreensChanged() { displayRefresh.restart() }
+  }
+  Timer {
+    id: displayRefresh
+    interval: 2000
+    repeat: false
+    onTriggered: {
+      if (root.busy || statusProcess.running) {
+        restart()
+      } else if (root.logosActive && root.snapshot.config.wallpaper_fit === "fit") {
+        root.invoke(["refit"])
+      }
+    }
+  }
 
   WidgetButton {
     id: button
@@ -185,6 +204,7 @@ BarWidget {
 
     Flickable {
       id: popupScroll
+      objectName: "popupScroll"
       anchors.fill: parent
       contentHeight: content.implicitHeight
       clip: true
@@ -371,6 +391,24 @@ BarWidget {
             onTimeSelected: function(value) { root.draftTime = value; root.dirty = true }
           }
           Dropdown {
+            objectName: "wallpaperFit"
+            width: parent.width
+            enabled: !root.busy
+            label: strings.t("wallpaper.fit")
+            value: root.draftWallpaperFit
+            options: [
+              {value: "fill", label: strings.t("wallpaper.fill")},
+              {value: "fit", label: strings.t("wallpaper.contain")}
+            ]
+            onChanged: function(value) { root.draftWallpaperFit = value; root.dirty = true }
+          }
+          PlainText {
+            width: parent.width
+            text: strings.t("wallpaper.note")
+            font.pixelSize: Style.font.caption
+            opacity: 0.8
+          }
+          Dropdown {
             width: parent.width
             enabled: !root.busy
             label: strings.t("retention")
@@ -388,7 +426,7 @@ BarWidget {
             bordered: true
             enabled: !root.busy && root.dirty && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(root.draftTime)
             onClicked: root.invoke(["configure", "--time", root.draftTime, "--retention", root.draftRetention,
-              "--enabled", root.draftEnabled ? "true" : "false"])
+              "--enabled", root.draftEnabled ? "true" : "false", "--wallpaper-fit", root.draftWallpaperFit])
           }
           PlainText {
             width: parent.width
